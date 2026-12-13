@@ -13,6 +13,10 @@ The server must never change node or ledger state, or touch keys or funds.
   - actions that change state without a control gate, such as `process`, `republish`, `block_confirm`, `bootstrap*` and `keepalive`
 - A new node RPC action stays denied until someone reviews it and adds it to the allowlist on purpose.
 
+## Checks
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. Its `check` job builds the sdist and wheel and runs `twine check --strict` on them.
+
 ## Releases
 
 - Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`. The workflow builds the package and uploads it to PyPI through trusted publishing, in the GitHub environment `pypi`.
