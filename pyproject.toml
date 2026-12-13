@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nano-mcp"
+version = "0.0.0"
+description = "Read-only Model Context Protocol server for the nano node RPC"
+readme = "README.md"
+license = "BSD-3-Clause"
+requires-python = ">=3.10"
+
+[project.urls]
+Source = "https://github.com/nanocurrency/nano-node-mcp"
+
+[tool.setuptools]
+packages = []
