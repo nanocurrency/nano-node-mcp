@@ -1,0 +1,21 @@
+# nano-node-mcp
+
+A read-only [Model Context Protocol](https://modelcontextprotocol.io) server that exposes a nano node's JSON RPC to AI clients such as Claude Code and Claude Desktop. It is published on PyPI as `nano-mcp`, and users run it with `uvx nano-mcp`.
+
+## Read-only is the core guarantee
+
+The server must never change node or ledger state, or touch keys or funds.
+
+- Every RPC action the server sends must be on an explicit allowlist. Anything not on the list is refused.
+- These actions never go on the allowlist:
+  - any action gated by `enable_control` (the node's `rpc_control_impl_set` in `nano/rpc/rpc_dispatcher.cpp`), plus `stats` with `type=objects`
+  - wallet, key, signing and work actions
+  - actions that change state without a control gate, such as `process`, `republish`, `block_confirm`, `bootstrap*` and `keepalive`
+- A new node RPC action stays denied until someone reviews it and adds it to the allowlist on purpose.
+
+## Releases
+
+- Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`. The workflow builds the package and uploads it to PyPI through trusted publishing, in the GitHub environment `pypi`.
+- The tag must match `version` in `pyproject.toml`; the workflow fails otherwise.
+- No PyPI API tokens exist, in repository secrets or on anyone's machine. The trusted publisher on pypi.org names the workflow file `release.yml` and the environment `pypi`. Renaming either breaks publishing until the publisher on pypi.org is updated to match.
+- PyPI versions are immutable. A bad release is fixed by publishing a new version.
