@@ -23,3 +23,17 @@ jobs:
       - run: python -m twine check --strict dist/*
       - run: python -m pip install ".[test]"
       - run: python -m pytest -p anyio tests
+
+  # A separate job rather than a matrix on check, which would rename the required check. Windows has its own way of
+  # opening the node's log files, and tests that only run there.
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - run: python -m pip install ".[test]"
+      - run: python -m pytest -p anyio tests

@@ -15,7 +15,7 @@ The server must never change node or ledger state, or touch private keys or fund
 
 ## Checks
 
-`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. Its `check` job builds the sdist and wheel, runs `twine check --strict` on them, then installs the package with its `test` extra and runs `pytest`. `check` is a required status check on `main`, so renaming or splitting the job needs an admin to update the branch protection.
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. Its `check` job builds the sdist and wheel, runs `twine check --strict` on them, then installs the package with its `test` extra and runs `pytest`. `check` is a required status check on `main`, so renaming or splitting the job needs an admin to update the branch protection. The `test-windows` job runs `pytest` on Windows too, where the server opens log files differently and some tests only run there; it is not a required check unless an admin adds it.
 
 ## Releases
 
