@@ -4,18 +4,18 @@ A read-only [Model Context Protocol](https://modelcontextprotocol.io) server tha
 
 ## Read-only is the core guarantee
 
-The server must never change node or ledger state, or touch keys or funds.
+The server must never change node or ledger state, or touch private keys or funds.
 
 - Every RPC action the server sends must be on an explicit allowlist. Anything not on the list is refused.
 - These actions never go on the allowlist:
   - any action gated by `enable_control` (the node's `rpc_control_impl_set` in `nano/rpc/rpc_dispatcher.cpp`), plus `stats` with `type=objects`
-  - wallet, key, signing and work actions
-  - actions that change state without a control gate, such as `process`, `republish`, `block_confirm`, `bootstrap*` and `keepalive`
+  - wallet and signing actions, actions that create or expand private keys (such as `key_create`, `key_expand` and `deterministic_key`), and actions that generate work. Actions that only read public data, such as `account_key` and `work_validate`, are allowed.
+  - actions that change state without a control gate, such as `process`, `republish`, `block_confirm`, `bootstrap`, `bootstrap_any`, `bootstrap_lazy` and `keepalive`
 - A new node RPC action stays denied until someone reviews it and adds it to the allowlist on purpose.
 
 ## Checks
 
-`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. Its `check` job builds the sdist and wheel and runs `twine check --strict` on them.
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. Its `check` job builds the sdist and wheel, runs `twine check --strict` on them, then installs the package with its `test` extra and runs `pytest`. `check` is a required status check on `main`, so renaming or splitting the job needs an admin to update the branch protection. The `test-windows` job runs `pytest` on Windows too, where the server opens log files differently and some tests only run there; it is not a required check unless an admin adds it.
 
 ## Releases
 
