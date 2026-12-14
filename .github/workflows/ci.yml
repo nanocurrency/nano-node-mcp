@@ -21,3 +21,5 @@ jobs:
       - run: python -m pip install build twine
       - run: python -m build
       - run: python -m twine check --strict dist/*
+      - run: python -m pip install ".[test]"
+      - run: python -m pytest -p anyio tests
