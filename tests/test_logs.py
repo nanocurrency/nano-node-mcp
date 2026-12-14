@@ -1,3 +1,4 @@
+import itertools
 import os
 import sys
 import time
@@ -240,11 +241,14 @@ def test_search_reads_again_when_the_node_rotates_meanwhile(log_dir, monkeypatch
 
 def test_reading_gives_up_when_the_node_keeps_rotating(log_dir, monkeypatch):
     read = logs.read_entries
+    rotations = itertools.count(9)
 
     def rotate_live_file(path):
         yield from read(path)
         live = log_dir / f"{SESSION}.log"
-        os.replace(live, log_dir / f"{SESSION}.9.log")
+        # A fresh number each time, since replacing a file frees its inode and Linux hands it to the next live file,
+        # which would cycle the same inodes back onto the same paths and make the files look unchanged
+        os.replace(live, log_dir / f"{SESSION}.{next(rotations)}.log")
         live.write_text("")
 
     monkeypatch.setattr(logs, "read_entries", rotate_live_file)
