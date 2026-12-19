@@ -4,6 +4,7 @@ import httpx
 import pytest
 from mcp import Client
 
+from nano_mcp import reference
 from nano_mcp.rpc import READ_ONLY_ACTIONS, NodeRpc, RpcError
 from nano_mcp.server import create_server
 
@@ -38,7 +39,7 @@ HEALTHY = {
     "election_statistics": {"total": "10", "aec_utilization_percentage": "2.00"},
     "bootstrap_status": {"priorities": "0", "blocking": "0"},
     "confirmation_quorum": {
-        "quorum_delta": str(40_000_000 * XNO),
+        "quorum_delta": str(40_200_000 * XNO),
         "online_weight_quorum_percent": "67",
         "online_weight_minimum": str(60_000_000 * XNO),
         "online_stake_total": str(60_000_000 * XNO),
@@ -60,7 +61,7 @@ async def test_all_tools_are_read_only():
     _, client = make_client({})
     async with client:
         tools = (await client.list_tools()).tools
-    assert len(tools) == 15
+    assert len(tools) == 16
     for tool in tools:
         assert tool.annotations.read_only_hint is True, tool.name
         assert tool.annotations.destructive_hint is False, tool.name
@@ -75,7 +76,7 @@ async def test_diagnose_sync_healthy():
     data = result.structured_content
     assert data["findings"] == ["No problems detected."]
     assert data["network"]["block_lag_vs_median"] == 5
-    assert data["quorum"]["quorum_delta_xno"] == "40000000"
+    assert data["quorum"]["quorum_delta_xno"] == "40200000"
     assert {"action": "telemetry", "raw": "true"} in node.requests
 
 
@@ -89,10 +90,11 @@ async def test_diagnose_sync_behind_and_isolated():
     async with client:
         findings = (await client.call_tool("diagnose_sync")).structured_content["findings"]
     assert len(findings) == 5
-    assert any("blocks behind" in f and "bootstrap has no accounts queued" in f for f in findings)
+    assert any("blocks behind" in f and "bootstrap has no accounts queued" in f and "adding few blocks" in f for f in findings)
     assert any("confirmation is lagging" in f for f in findings)
     assert any("Only 0 peers" in f for f in findings)
-    assert any("below quorum" in f for f in findings)
+    assert any("no more weight than quorum_delta" in f and "can stall" in f for f in findings)
+    assert any("near the default limit of 65536" in f for f in findings)
 
 
 @pytest.mark.anyio
@@ -296,3 +298,111 @@ async def test_account_history_rejects_head_of_another_account():
         result = await client.call_tool("account_history", {"account": GENESIS_ACCOUNT, "head": "A" * 64})
     assert result.is_error
     assert f"is a block of {other}, not of {GENESIS_ACCOUNT}" in result.content[0].text
+
+
+@pytest.mark.anyio
+async def test_nano_reference_lists_and_returns_topics():
+    node, client = make_client({})
+    async with client:
+        listing = (await client.call_tool("nano_reference")).structured_content
+        quorum = (await client.call_tool("nano_reference", {"topic": " Quorum "})).structured_content
+        unknown = await client.call_tool("nano_reference", {"topic": "consensus"})
+    assert set(listing["topics"]) == set(reference.TOPICS)
+    assert quorum["topic"] == "quorum"
+    assert "quorum_delta" in quorum["text"]
+    assert quorum["sources"]
+    assert unknown.is_error
+    assert "ledger_counts" in unknown.content[0].text
+    assert node.requests == []
+
+
+def test_every_reference_topic_names_its_sources():
+    for name, entry in reference.TOPICS.items():
+        assert entry["summary"] and entry["text"] and entry["sources"], name
+
+
+@pytest.mark.anyio
+async def test_confirmation_quorum_names_its_basis_and_principal_minimum():
+    responses = {
+        "confirmation_quorum": {
+            **HEALTHY["confirmation_quorum"],
+            "quorum_delta": str(70_000_000 * XNO * 67 // 100),
+            "online_stake_total": str(70_000_000 * XNO),
+            "trended_stake_total": str(65_000_000 * XNO),
+        }
+    }
+    _, client = make_client(responses)
+    async with client:
+        online = (await client.call_tool("confirmation_quorum")).structured_content
+        responses["confirmation_quorum"] = HEALTHY["confirmation_quorum"]
+        floor = (await client.call_tool("confirmation_quorum")).structured_content
+    assert online["quorum_delta_basis"] == "online_stake_total"
+    assert online["principal_rep_minimum_xno"] == "65000"
+    # Trended weight is never reported below the minimum, and a tie means the minimum set it
+    assert floor["quorum_delta_basis"] == "online_weight_minimum"
+
+
+@pytest.mark.anyio
+async def test_node_status_gives_uncemented_count():
+    _, client = make_client(HEALTHY)
+    async with client:
+        data = (await client.call_tool("node_status")).structured_content
+    assert data["block_count"]["uncemented"] == "10"
+
+
+@pytest.mark.anyio
+async def test_diagnose_sync_reports_many_unchecked_below_the_limit():
+    responses = dict(HEALTHY)
+    responses["block_count"] = {**HEALTHY["block_count"], "unchecked": "20000"}
+    _, client = make_client(responses)
+    async with client:
+        findings = (await client.call_tool("diagnose_sync")).structured_content["findings"]
+    assert findings == ["20000 unchecked blocks are waiting on blocks they depend on."]
+
+
+@pytest.mark.anyio
+async def test_peer_telemetry_is_marked_self_reported():
+    _, client = make_client(HEALTHY)
+    async with client:
+        peers = (await client.call_tool("telemetry", {"per_peer": True})).structured_content
+    assert "about itself" in peers["note"]
+
+
+@pytest.mark.anyio
+async def test_diagnose_sync_flags_peered_weight_equal_to_quorum_delta():
+    responses = dict(HEALTHY)
+    quorum = HEALTHY["confirmation_quorum"]
+    responses["confirmation_quorum"] = {**quorum, "peers_stake_total": quorum["quorum_delta"]}
+    _, client = make_client(responses)
+    async with client:
+        findings = (await client.call_tool("diagnose_sync")).structured_content["findings"]
+    assert len(findings) == 1
+    assert "no more weight than quorum_delta" in findings[0]
+
+
+@pytest.mark.anyio
+async def test_uncemented_never_goes_negative():
+    responses = dict(HEALTHY)
+    # The node reads count before cemented, so blocks cemented in between can put cemented ahead
+    responses["block_count"] = {"count": "1000000", "unchecked": "0", "cemented": "1000002"}
+    _, client = make_client(responses)
+    async with client:
+        data = (await client.call_tool("node_status")).structured_content
+    assert data["block_count"]["uncemented"] == "0"
+
+
+@pytest.mark.anyio
+async def test_quorum_delta_basis_follows_the_weight_that_gives_quorum_delta():
+    # Online weight moved after the node computed quorum_delta from trended weight
+    responses = {
+        "confirmation_quorum": {
+            **HEALTHY["confirmation_quorum"],
+            "quorum_delta": str(65_000_000 * XNO * 67 // 100),
+            "online_stake_total": str(66_000_000 * XNO),
+            "trended_stake_total": str(65_000_000 * XNO),
+        }
+    }
+    _, client = make_client(responses)
+    async with client:
+        result = (await client.call_tool("confirmation_quorum")).structured_content
+    assert result["quorum_delta_basis"] == "trended_stake_total"

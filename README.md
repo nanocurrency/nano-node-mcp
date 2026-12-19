@@ -31,6 +31,7 @@ Run the node with `enable_control = false` as well, so you have a second layer o
 | `confirmation_quorum` | Online, trended and peered weight against the quorum |
 | `active_elections` | Election counts by bucket, utilisation and ages |
 | `node_stats` | Stats counters, samples or database stats, with a substring filter |
+| `nano_reference` | What the node's figures mean (ledger counts, quorum, elections, bootstrap, telemetry), checked against the node source |
 | `convert_units` | Exact XNO ↔ raw conversion, done locally |
 | `validate_account` | Address format and checksum check, done locally |
 | `rpc_call` | Any other read-only RPC action on the allowlist |
@@ -38,7 +39,7 @@ Run the node with `enable_control = false` as well, so you have a second layer o
 | `log_search` | Log entries filtered by text or regex, level, logger type and time, or the tail of the log |
 | `log_summary` | Counts by level and type for a run, and its warnings and errors grouped by message with variable parts masked |
 
-The server adds an exact `<field>_xno` value next to every raw amount it returns (and a `<field>_xno` map next to maps of raw amounts, such as `delegators`), so the model never has to do 128-bit arithmetic. It validates account addresses and block hashes before they reach the node, and `rpc_call` caps `count` at 500 for actions that list entries.
+The server adds an exact `<field>_xno` value next to every raw amount it returns (and a `<field>_xno` map next to maps of raw amounts, such as `delegators`), so the model never has to do 128-bit arithmetic. It also explains figures whose meaning isn't in their names: block counts get an `uncemented` count, `confirmation_quorum` says which weight set `quorum_delta` and what weight makes a representative principal, and election ages get `_seconds` fields. It validates account addresses and block hashes before they reach the node, and `rpc_call` caps `count` at 500 for actions that list entries.
 
 ## Install
 

@@ -13,6 +13,10 @@ The server must never change node or ledger state, or touch private keys or fund
   - actions that change state without a control gate, such as `process`, `republish`, `block_confirm`, `bootstrap`, `bootstrap_any`, `bootstrap_lazy` and `keepalive`
 - A new node RPC action stays denied until someone reviews it and adds it to the allowlist on purpose.
 
+## Node knowledge
+
+`nano_mcp/reference.py` and the explanations the server adds to results tell the model what the node's figures mean, and the model trusts them. Check every statement against the node source before adding or changing it, list the files in the topic's `sources`, and leave out anything the field names or the model's general knowledge of nano already cover.
+
 ## Checks
 
 `.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. Its `check` job builds the sdist and wheel, runs `twine check --strict` on them, then installs the package with its `test` extra and runs `pytest`. `check` is a required status check on `main`, so renaming or splitting the job needs an admin to update the branch protection. The `test-windows` job runs `pytest` on Windows too, where the server opens log files differently and some tests only run there; it is not a required check unless an admin adds it.

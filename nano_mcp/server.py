@@ -7,7 +7,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from nano_mcp import units
+from nano_mcp import reference, units
 from nano_mcp.logs import LogReader
 from nano_mcp.rpc import READ_ONLY_ACTIONS, NodeRpc, RpcError
 
@@ -16,7 +16,9 @@ Read-only access to a nano (XNO) node. Nothing here can send funds, touch wallet
 Amounts from the node are raw strings (1 XNO = 10^30 raw); every raw amount in a result has an exact
 '<field>_xno' sibling (a map of raw amounts gets a '<field>_xno' map), so use that instead of converting
 yourself. Use validate_account and convert_units rather than doing checksum or big integer arithmetic by hand.
-Start with node_status for an overview and diagnose_sync when the node seems behind or stuck."""
+Start with node_status for an overview and diagnose_sync when the node seems behind or stuck.
+Before explaining what node figures mean (ledger counts, quorum, elections, bootstrap, telemetry), look them up with
+nano_reference, which is checked against the node source."""
 
 LOG_INSTRUCTIONS = """
 The node's log files are readable too. log_summary groups the warnings and errors of a run, log_search finds
@@ -27,6 +29,12 @@ LOCAL = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_
 
 MAX_STATS_ENTRIES = 500
 MAX_LIST_COUNT = 500
+
+# The node keeps unchecked blocks in memory up to max_unchecked_blocks, 65536 by default, and drops the oldest past it
+DEFAULT_MAX_UNCHECKED = 65536
+MANY_UNCHECKED = 10_000
+# A representative is principal with more than 1/1000 of the trended weight (principal_weight_factor in the node)
+PRINCIPAL_WEIGHT_FACTOR = 1000
 
 # Actions whose 'count' bounds how many entries the node walks and returns
 COUNTED_ACTIONS = frozenset(
@@ -58,6 +66,13 @@ def create_server(rpc: NodeRpc, logs: LogReader | None = None) -> MCPServer:
             for field in ("max_election_age", "average_election_age"):
                 if field in result:
                     result[f"{field}_seconds"] = int(result[field]) / 1000
+        elif action == "block_count" and "count" in result and "cemented" in result:
+            # The node reads the two counts one after the other, so cemented can briefly pass count
+            result["uncemented"] = str(max(0, int(result["count"]) - int(result["cemented"])))
+        elif action == "confirmation_quorum":
+            _explain_quorum(result)
+        elif action == "telemetry" and "metrics" in result:
+            result["note"] = "Each peer reports these figures about itself; the node checks who sent them, not whether they are right."
         return result
 
     def account_arg(address: str) -> str:
@@ -75,8 +90,10 @@ def create_server(rpc: NodeRpc, logs: LogReader | None = None) -> MCPServer:
     @server.tool(annotations=READ_ONLY)
     async def node_status() -> dict[str, Any]:
         """Overview of the node's own state: version, block counts, uptime, peer count, active elections and bootstrap
-        state. It does not compare against the network: few blocks between count and cemented only means confirmation
-        keeps up with the blocks this node has, not that it has them all. diagnose_sync tells whether it is behind."""
+        state. block_count.uncemented is blocks the node has but has not confirmed; unchecked is blocks waiting in memory
+        for a block they depend on. It does not compare against the network: a small uncemented count only means
+        confirmation keeps up with the blocks this node has, not that it has them all. diagnose_sync tells whether it
+        is behind."""
         version = await call("version")
         counts = await call("block_count")
         uptime = await call("uptime")
@@ -134,9 +151,11 @@ def create_server(rpc: NodeRpc, logs: LogReader | None = None) -> MCPServer:
                         f"accounts, and {blocking} more wait on blocks they depend on."
                     )
                 else:
+                    # Every block bootstrap adds queues its account, so empty queues mean it is adding few blocks
                     findings.append(
-                        f"Ledger is {block_lag} blocks behind the peer median, but bootstrap has no accounts queued, "
-                        "so it has not found which accounts are behind."
+                        f"Ledger is {block_lag} blocks behind the peer median and bootstrap has no accounts queued, so "
+                        "it is adding few blocks. Check whether the block count rises over a few minutes; if it does "
+                        "not, bootstrap is not finding the missing blocks."
                     )
             uncemented = local_count - local_cemented
             # Blocks the node is missing count against cemented too; only blocks it has but has not cemented are a confirmation lag
@@ -150,10 +169,20 @@ def create_server(rpc: NodeRpc, logs: LogReader | None = None) -> MCPServer:
 
         if len(peers) < 10:
             findings.append(f"Only {len(peers)} peers connected; check that the peering port is reachable.")
-        if unchecked > 100_000:
-            findings.append(f"{unchecked} unchecked blocks are waiting on dependencies.")
-        if int(quorum["peers_stake_total"]) < int(quorum["quorum_delta"]):
-            findings.append("Weight of representatives this node hears from is below quorum delta; elections cannot confirm.")
+        if unchecked >= DEFAULT_MAX_UNCHECKED * 9 // 10:
+            findings.append(
+                f"{unchecked} unchecked blocks are waiting on blocks they depend on, at or near the default limit of "
+                f"{DEFAULT_MAX_UNCHECKED} (max_unchecked_blocks), past which the node drops the oldest."
+            )
+        elif unchecked >= MANY_UNCHECKED:
+            findings.append(f"{unchecked} unchecked blocks are waiting on blocks they depend on.")
+        # The node counts its peered weight as enough only above quorum_delta
+        if int(quorum["peers_stake_total"]) <= int(quorum["quorum_delta"]):
+            findings.append(
+                "Representatives this node is directly connected to hold no more weight than quorum_delta. Rebroadcast "
+                "votes can still confirm blocks the network is voting on now, but blocks this node is catching up on "
+                "need votes it asks those representatives for, so their confirmation can stall."
+            )
         if float(elections.get("aec_utilization_percentage", 0)) > 90:
             findings.append("Active election container is nearly full; elections are saturated.")
         if not findings:
@@ -254,13 +283,16 @@ def create_server(rpc: NodeRpc, logs: LogReader | None = None) -> MCPServer:
 
     @server.tool(annotations=READ_ONLY)
     async def confirmation_quorum(peer_details: bool = False) -> dict[str, Any]:
-        """Online, trended and observed voting weight against the quorum needed to confirm blocks."""
+        """Online, trended and observed voting weight against the quorum needed to confirm blocks. quorum_delta_basis
+        names which weight set quorum_delta, and a representative needs more than principal_rep_minimum for its votes
+        to count. nano_reference topic 'quorum' explains each figure."""
         return await call("confirmation_quorum", peer_details=peer_details)
 
     @server.tool(annotations=READ_ONLY)
     async def active_elections(include_roots: bool = False) -> dict[str, Any]:
         """Elections in progress by scheduler bucket, container utilisation and ages, in milliseconds and in seconds.
-        include_roots adds the qualified roots of unconfirmed elections."""
+        include_roots adds the qualified roots of unconfirmed elections. nano_reference topic 'elections' explains the
+        election kinds (priority, hinted, optimistic, manual) and their limits."""
         stats = await call("election_statistics")
         active = await call("confirmation_active")
         result = {"statistics": stats, "unconfirmed": int(active["unconfirmed"]), "confirmed": int(active["confirmed"])}
@@ -282,6 +314,15 @@ def create_server(rpc: NodeRpc, logs: LogReader | None = None) -> MCPServer:
             result["truncated"] = len(entries) > MAX_STATS_ENTRIES
             result["entries"] = entries[:MAX_STATS_ENTRIES]
         return result
+
+    @server.tool(annotations=LOCAL)
+    def nano_reference(topic: str | None = None) -> dict[str, Any]:
+        """What the node's figures mean, checked against the node source. Without a topic it lists the topics:
+        ledger_counts, quorum, elections, bootstrap and telemetry."""
+        try:
+            return reference.lookup(topic)
+        except ValueError as e:
+            raise ToolError(str(e)) from e
 
     @server.tool(annotations=LOCAL)
     def convert_units(amount: str, unit: str = "xno") -> dict[str, str]:
@@ -326,6 +367,27 @@ def create_server(rpc: NodeRpc, logs: LogReader | None = None) -> MCPServer:
     if logs:
         _add_log_tools(server, logs)
     return server
+
+
+def _explain_quorum(result: dict[str, Any]) -> None:
+    # quorum_delta is quorum_percent of the largest of online, trended and minimum weight (online_reps::delta in the node)
+    weights = {name: int(result[name]) for name in ("online_weight_minimum", "trended_stake_total", "online_stake_total") if name in result}
+    if weights:
+        # The node reads quorum_delta and the weights one after the other, and online weight changes every second, so
+        # prefer the weight that gives quorum_delta exactly. On a tie the minimum or trended weight is the one the node
+        # would fall back to.
+        basis = max(weights, key=lambda name: weights[name])
+        if "quorum_delta" in result and "online_weight_quorum_percent" in result:
+            delta = int(result["quorum_delta"])
+            percent = int(result["online_weight_quorum_percent"])
+            exact = [name for name, weight in weights.items() if weight * percent // 100 == delta]
+            if exact:
+                basis = max(exact, key=lambda name: weights[name])
+        result["quorum_delta_basis"] = basis
+    if "trended_stake_total" in result:
+        principal = int(result["trended_stake_total"]) // PRINCIPAL_WEIGHT_FACTOR
+        result["principal_rep_minimum"] = str(principal)
+        result["principal_rep_minimum_xno"] = units.raw_to_xno(principal)
 
 
 def _add_log_tools(server: MCPServer, logs: LogReader) -> None:
